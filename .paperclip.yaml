@@ -1,0 +1,109 @@
+# .paperclip.yaml — tech-naucode/sales-pipeline
+#
+# Per-company runtime config. Read by Paperclip at company import + reload.
+# Fields without Paperclip official spec are NAUCode convention — they
+# document intent for human readers + AI workers that fetch this file.
+# Verify against Paperclip docs which fields are runtime-respected.
+
+# ─────────────── Spending ────────────────
+spending_caps:
+  per_run_usd: 5.00
+  per_day_usd: 30.00
+  per_month_usd: 300.00
+  alert_threshold_pct: 80
+
+# ─────────────── Models ────────────────
+default_models:
+  pro: claude-sonnet-4-6      # voice-critical tasks (proposal-drafter)
+  flash: claude-haiku-4-5     # high-volume classification (inbound-router)
+  reasoning: claude-opus-4-7  # deep negotiation, complex deals
+
+# ─────────────── Approval gates ────────────────
+# Maps to hq/quality-gates.md gate registry.
+approval_required:
+  proposal_send: human-only   # G-01 — owner role per deal size threshold below
+  contract_sign: both         # G-03 — Managing draft + Principal countersign
+  vendor_po: managing+        # G-04 — Managing approves; Principal countersigns >$20K AUD
+
+deal_size_thresholds_aud:
+  managing_only_max: 20000
+  joint_review_min: 20000
+  joint_review_max: 50000
+  principal_required_min: 50000
+
+# ─────────────── Knowledge sources ────────────────
+# Fetched fresh per agent invocation (raw GitHub URLs).
+# Cache TTL below; bypassable by agent with `force_refresh: true` flag.
+knowledge_sources:
+  - https://raw.githubusercontent.com/tech-naucode/brand/main/brand-kit.md
+  - https://raw.githubusercontent.com/tech-naucode/brand/main/do-not-say.md
+  - https://raw.githubusercontent.com/tech-naucode/brand/main/permitted-customers.md
+  - https://raw.githubusercontent.com/tech-naucode/brand/main/regulatory-claims.md
+  - https://raw.githubusercontent.com/tech-naucode/lift/main/license-models.md
+  - https://raw.githubusercontent.com/tech-naucode/compliance/main/contracts/msa-template.md
+  - https://raw.githubusercontent.com/tech-naucode/compliance/main/contracts/sow-template.md
+  - https://raw.githubusercontent.com/tech-naucode/hq/main/routing-rules.md
+  - https://raw.githubusercontent.com/tech-naucode/hq/main/quality-gates.md
+
+cache_strategy:
+  knowledge_sources_ttl: 1h
+  llm_responses_cache: false
+
+# ─────────────── Wake triggers ────────────────
+webhooks:
+  on_issue_created:
+    - if_label: inbound
+      trigger_agent: inbound-router
+  on_label_added:
+    - if_label: ready-to-draft-proposal
+      trigger_agent: proposal-drafter
+    - if_label: publish-ready
+      trigger_agent: proposal-publisher
+    - if_label: deal-won
+      trigger_agent: pipeline-tracker
+
+crons:
+  - name: daily-pipeline-flag
+    schedule: "0 9 * * 1-5"   # 09:00 UTC weekdays
+    trigger_agent: pipeline-tracker
+    payload: { action: daily-flag-stale }
+  - name: weekly-pipeline-digest
+    schedule: "0 9 * * 1"     # 09:00 UTC Mondays
+    trigger_agent: pipeline-tracker
+    payload: { action: weekly-digest }
+
+# ─────────────── External integrations ────────────────
+# MCP servers + APIs this company expects to have wired
+required_mcp:
+  - github                    # repo ops + raw URL fetching
+  - email-inbound             # Postmark/SendGrid → issue
+  - linkedin-sales-navigator  # lead enrichment
+  # - hubspot                 # if/when CRM enabled
+  # - calendly                # for discovery call scheduling
+
+required_secrets:
+  # Set via: pnpm paperclipai secrets set --company sales-pipeline KEY=value
+  - LINKEDIN_SALES_NAV_TOKEN
+  - POSTMARK_INBOUND_HMAC_SECRET    # webhook signature verification
+
+# ─────────────── State machine ────────────────
+# deals/{stage}/ folder lifecycle. Paperclip should track folder moves
+# as state transitions for audit log.
+state_machine:
+  base_path: deals/
+  stages:
+    - prospecting
+    - qualified
+    - proposal-out
+    - negotiation
+    - won
+    - lost
+  stage_slas:
+    prospecting: 14d
+    qualified: 21d
+    proposal-out: 14d
+    negotiation: 30d
+  spawn_on_won:
+    template_repo: tech-naucode/engagement-template  # TODO: create when first close approaches
+    target_naming: "engagement-{client-slug}-{YYYY}q{N}"
+    org: tech-naucode
